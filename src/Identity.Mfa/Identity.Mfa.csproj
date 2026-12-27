@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Identity.Mfa</RootNamespace>
+    <PackageId>Identity.Mfa</PackageId>
+    <Description>Second-factor sign-in for identity services: TOTP codes, recovery codes, pending steps, attempt limits, session gate and admin reset behind small app-implemented interfaces.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Otp.NET" Version="1.4.1" />
+    <PackageReference Include="QRCoder" Version="1.7.0" />
+  </ItemGroup>
+
+</Project>
