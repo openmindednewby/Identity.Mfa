@@ -20,23 +20,26 @@ internal sealed class MfaHarness : IDisposable
 
   private readonly Shared _shared;
   private readonly bool _mfaEnabled;
+  private readonly string? _callerSubjectClaim;
 
-  public MfaHarness(bool mfaEnabled = true)
-      : this(NewShared(), mfaEnabled)
+  public MfaHarness(bool mfaEnabled = true, string? callerSubjectClaim = null)
+      : this(NewShared(), mfaEnabled, callerSubjectClaim)
   {
   }
 
-  private MfaHarness(Shared shared, bool mfaEnabled)
+  private MfaHarness(Shared shared, bool mfaEnabled, string? callerSubjectClaim)
   {
     _shared = shared;
     _mfaEnabled = mfaEnabled;
-    var configuration = new ConfigurationBuilder()
-        .AddInMemoryCollection(new Dictionary<string, string?>(StringComparer.Ordinal)
-        {
-          [MfaOptions.EnabledKey] = mfaEnabled ? "true" : "false",
-          [MfaOptions.SectionName + ":Issuer"] = Issuer,
-        })
-        .Build();
+    _callerSubjectClaim = callerSubjectClaim;
+    var settings = new Dictionary<string, string?>(StringComparer.Ordinal)
+    {
+      [MfaOptions.EnabledKey] = mfaEnabled ? "true" : "false",
+      [MfaOptions.SectionName + ":Issuer"] = Issuer,
+    };
+    if (callerSubjectClaim is not null)
+      settings[MfaOptions.SectionName + ":" + nameof(MfaOptions.CallerSubjectClaim)] = callerSubjectClaim;
+    var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
     var services = new ServiceCollection();
     services.AddLogging(builder => builder.AddProvider(Log));
     services.Configure<PasswordHasherOptions>(options => options.IterationCount = 1);
@@ -74,7 +77,7 @@ internal sealed class MfaHarness : IDisposable
 
   public void Dispose() => Services.Dispose();
 
-  public MfaHarness Replica() => new(_shared, _mfaEnabled);
+  public MfaHarness Replica() => new(_shared, _mfaEnabled, _callerSubjectClaim);
 
   public TestUser Seed(string email, string[] roles, Guid? tenantId, bool active = true)
   {

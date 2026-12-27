@@ -24,7 +24,7 @@ public sealed class MfaSessionPrincipal
   {
     ArgumentNullException.ThrowIfNull(user);
     var identity = new ClaimsIdentity(CookieAuthenticationDefaults.AuthenticationScheme);
-    identity.AddClaim(new Claim(_options.SubjectClaim, user.Id.ToString()));
+    identity.AddClaim(new Claim(_options.SessionSubjectClaim, user.Id.ToString()));
     identity.AddClaim(new Claim(ClaimTypes.Email, user.Email));
     identity.AddClaim(new Claim(_options.SecurityStampClaim, user.SecurityStamp));
     identity.AddClaim(new Claim(ClaimTypes.Name, string.IsNullOrWhiteSpace(user.DisplayName) ? user.Email : user.DisplayName));
