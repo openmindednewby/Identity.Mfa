@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.1
+## 1.0.2
 
 - `MfaOptions.SubjectClaim` is split in two:
   - `SessionSubjectClaim` (default `ClaimTypes.NameIdentifier`): the claim `MfaSessionPrincipal.Build` writes the user id to.
