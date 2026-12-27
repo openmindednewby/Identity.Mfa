@@ -23,7 +23,7 @@ public sealed class MfaAdminReset
     _audit = audit;
     _policy = policy;
     _sessions = sessions;
-    _subjectClaim = options.Value.SubjectClaim;
+    _subjectClaim = options.Value.CallerSubjectClaim;
     _clock = clock;
     _logger = logger;
   }

@@ -53,7 +53,7 @@ public sealed class MfaAdminResetTests
   [Fact]
   public async Task ResetAsync_WithSessionPrincipalOfSelf_ReturnsForbidden()
   {
-    using var harness = new MfaHarness();
+    using var harness = new MfaHarness(callerSubjectClaim: ClaimTypes.NameIdentifier);
     var admin = await harness.SeedEnrolledAsync("admin@tenant.test", [TestRolePolicy.AdminRole], MfaHarness.TenantOn);
     var caller = WithTenant(harness.Session(admin.User, withOtp: true), MfaHarness.TenantOn);
 
@@ -66,7 +66,7 @@ public sealed class MfaAdminResetTests
   [Fact]
   public async Task ResetAsync_WithSessionPrincipalOfAdmin_ResetsOtherUser()
   {
-    using var harness = new MfaHarness();
+    using var harness = new MfaHarness(callerSubjectClaim: ClaimTypes.NameIdentifier);
     var admin = harness.Seed("admin@tenant.test", [TestRolePolicy.AdminRole], MfaHarness.TenantOn);
     var target = await harness.SeedEnrolledAsync("analyst@tenant.test", ["analyst"], MfaHarness.TenantOn);
     var caller = WithTenant(harness.Session(admin, withOtp: true), MfaHarness.TenantOn);
