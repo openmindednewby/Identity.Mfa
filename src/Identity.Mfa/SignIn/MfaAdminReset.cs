@@ -53,6 +53,7 @@ public sealed class MfaAdminReset
   }
 
   private bool MayReset(ClaimsPrincipal caller, IMfaUser target) =>
-      !string.Equals(caller.FindFirstValue(_subjectClaim), target.Id.ToString(), StringComparison.OrdinalIgnoreCase)
+      Guid.TryParse(caller.FindFirstValue(_subjectClaim), out var callerId)
+      && callerId != target.Id
       && _policy.MayReset(caller, target);
 }

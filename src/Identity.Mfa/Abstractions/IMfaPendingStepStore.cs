@@ -11,8 +11,8 @@ public interface IMfaPendingStepStore
   /// <summary>The seed bound to the step, binding newSeed when none is bound yet; null when the step is unknown.</summary>
   Task<string?> BindSeedAsync(Guid stepId, Func<string> newSeed, CancellationToken ct);
 
-  /// <summary>Counts one wrong code against the step.</summary>
-  Task AddFailureAsync(Guid stepId, CancellationToken ct);
+  /// <summary>Atomically adds one to the step's failures and returns the new count; null when unknown.</summary>
+  Task<int?> AddFailureAsync(Guid stepId, CancellationToken ct);
 
   /// <summary>Deletes the step.</summary>
   Task RemoveAsync(Guid stepId, CancellationToken ct);

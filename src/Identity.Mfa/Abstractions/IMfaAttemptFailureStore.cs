@@ -2,9 +2,9 @@ namespace Identity.Mfa;
 
 public interface IMfaAttemptFailureStore
 {
-  /// <summary>The failures of this kind recorded for the key after since, by any instance.</summary>
-  Task<int> CountSinceAsync(MfaAttemptKind kind, MfaFailureKey key, DateTimeOffset since, CancellationToken ct);
+  /// <summary>Atomically records the attempt per key, drops older than expiredUpTo, returns each key's count.</summary>
+  Task<IReadOnlyDictionary<MfaFailureKey, int>> ReserveAsync(MfaAttempt attempt, DateTimeOffset expiredUpTo, CancellationToken ct);
 
-  /// <summary>Records one failure at the given time for each key and drops failures older than expiredUpTo.</summary>
-  Task AddAsync(MfaAttemptKind kind, IReadOnlyList<MfaFailureKey> keys, DateTimeOffset at, DateTimeOffset expiredUpTo, CancellationToken ct);
+  /// <summary>Removes the reserved attempt from every key it was recorded on.</summary>
+  Task ReleaseAsync(MfaAttempt attempt, CancellationToken ct);
 }

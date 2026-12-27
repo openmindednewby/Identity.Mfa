@@ -51,6 +51,8 @@ internal sealed class TestMfaDatabase
   public InMemoryFailureStore Failures { get; } = new();
   public TestRolePolicy Policy { get; } = new();
 
+  public TestGate Lookups { get; } = new();
+
   public IReadOnlyList<MfaAuditEntry> Audits
   {
     get
@@ -128,8 +130,11 @@ internal sealed class TestMfaUnit : IMfaUserStore, IMfaUserDirectory, IMfaAudit
 
   public Task<IMfaUser?> FindUserAsync(Guid userId, CancellationToken ct) => Task.FromResult<IMfaUser?>(Track(_db.Find(userId)));
 
-  public Task<IMfaUser?> FindByEmailAsync(string normalizedEmail, CancellationToken ct) =>
-      Task.FromResult<IMfaUser?>(Track(_db.FindByEmail(normalizedEmail)));
+  public async Task<IMfaUser?> FindByEmailAsync(string normalizedEmail, CancellationToken ct)
+  {
+    await _db.Lookups.PassAsync();
+    return Track(_db.FindByEmail(normalizedEmail));
+  }
 
   public bool VerifyPassword(IMfaUser user, string password) =>
       _hasher.VerifyHashedPassword(user, _db.PasswordHashOf(user.Id), password) != PasswordVerificationResult.Failed;

@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Security.Cryptography;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Identity.Mfa.Tests.Harness;
 
@@ -9,6 +11,8 @@ internal sealed class InMemoryPendingStepStore : IMfaPendingStepStore
 {
   private readonly Lock _gate = new();
   private readonly Dictionary<Guid, MfaPendingStepState> _steps = [];
+
+  public TestGate FailureGate { get; } = new();
 
   public Task AddAsync(MfaPendingStepState step, DateTimeOffset now, CancellationToken ct)
   {
@@ -41,14 +45,16 @@ internal sealed class InMemoryPendingStepStore : IMfaPendingStepStore
     }
   }
 
-  public Task AddFailureAsync(Guid stepId, CancellationToken ct)
+  public async Task<int?> AddFailureAsync(Guid stepId, CancellationToken ct)
   {
+    await FailureGate.PassAsync();
     lock (_gate)
     {
-      if (_steps.TryGetValue(stepId, out var step))
-        _steps[stepId] = step with { Failures = step.Failures + 1 };
+      if (!_steps.TryGetValue(stepId, out var step))
+        return null;
+      _steps[stepId] = step with { Failures = step.Failures + 1 };
+      return step.Failures + 1;
     }
-    return Task.CompletedTask;
   }
 
   public Task RemoveAsync(Guid stepId, CancellationToken ct)
@@ -64,23 +70,75 @@ internal sealed class InMemoryFailureStore : IMfaAttemptFailureStore
   private readonly Lock _gate = new();
   private readonly List<Failure> _failures = [];
 
-  public Task<int> CountSinceAsync(MfaAttemptKind kind, MfaFailureKey key, DateTimeOffset since, CancellationToken ct)
-  {
-    lock (_gate)
-      return Task.FromResult(_failures.Count(f => f.Kind == kind && f.Key == key && f.At > since));
-  }
-
-  public Task AddAsync(MfaAttemptKind kind, IReadOnlyList<MfaFailureKey> keys, DateTimeOffset at, DateTimeOffset expiredUpTo, CancellationToken ct)
+  public Task<IReadOnlyDictionary<MfaFailureKey, int>> ReserveAsync(MfaAttempt attempt, DateTimeOffset expiredUpTo, CancellationToken ct)
   {
     lock (_gate)
     {
-      _failures.RemoveAll(f => f.At < expiredUpTo);
-      _failures.AddRange(keys.Select(key => new Failure(kind, key, at)));
+      _failures.RemoveAll(f => f.Attempt.At < expiredUpTo);
+      _failures.AddRange(attempt.Keys.Select(key => new Failure(attempt, key)));
+      IReadOnlyDictionary<MfaFailureKey, int> counts = attempt.Keys.Distinct().ToDictionary(
+          key => key, key => _failures.Count(f => f.Attempt.Kind == attempt.Kind && f.Key == key));
+      return Task.FromResult(counts);
     }
+  }
+
+  public Task ReleaseAsync(MfaAttempt attempt, CancellationToken ct)
+  {
+    lock (_gate)
+      _failures.RemoveAll(f => f.Attempt.Id == attempt.Id);
     return Task.CompletedTask;
   }
 
-  private sealed record Failure(MfaAttemptKind Kind, MfaFailureKey Key, DateTimeOffset At);
+  private sealed record Failure(MfaAttempt Attempt, MfaFailureKey Key);
+}
+
+internal sealed class TestGate
+{
+  private readonly Lock _lock = new();
+  private TaskCompletionSource _open = Opened();
+
+  public void Hold()
+  {
+    lock (_lock)
+      _open = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+  }
+
+  public void Release()
+  {
+    lock (_lock)
+      _open.TrySetResult();
+  }
+
+  public Task PassAsync()
+  {
+    lock (_lock)
+      return _open.Task;
+  }
+
+  private static TaskCompletionSource Opened()
+  {
+    var open = new TaskCompletionSource();
+    open.SetResult();
+    return open;
+  }
+}
+
+internal sealed class RecordingHasher : IPasswordHasher<IMfaUser>
+{
+  private readonly PasswordHasher<IMfaUser> _inner;
+  private int _verifications;
+
+  public RecordingHasher(IOptions<PasswordHasherOptions> options) => _inner = new PasswordHasher<IMfaUser>(options);
+
+  public int Verifications => Volatile.Read(ref _verifications);
+
+  public string HashPassword(IMfaUser user, string password) => _inner.HashPassword(user, password);
+
+  public PasswordVerificationResult VerifyHashedPassword(IMfaUser user, string hashedPassword, string providedPassword)
+  {
+    Interlocked.Increment(ref _verifications);
+    return _inner.VerifyHashedPassword(user, hashedPassword, providedPassword);
+  }
 }
 
 internal sealed class RecordingRevoker : ISessionRevoker

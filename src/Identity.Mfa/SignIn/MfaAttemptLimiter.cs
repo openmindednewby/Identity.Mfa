@@ -31,31 +31,29 @@ public sealed class MfaAttemptLimiter
     _logger = logger;
   }
 
-  /// <summary>True, and logged, when the account or IP used up its failed attempts of this kind.</summary>
-  public async Task<bool> IsLockedAsync(MfaAttemptKind kind, string account, string clientIp, CancellationToken ct)
+  /// <summary>Counts one attempt on the account and IP; null, logged and taken back when either is over its limit.</summary>
+  public async Task<MfaAttempt?> ReserveAsync(MfaAttemptKind kind, string account, string clientIp, CancellationToken ct)
   {
     var limits = LimitsByKind[kind];
-    var since = _clock.GetUtcNow() - Window;
+    var now = _clock.GetUtcNow();
+    var accountKey = new MfaFailureKey(AccountPartition, account);
+    var ipKey = HasAddress(clientIp) ? new MfaFailureKey(IpPartition, clientIp) : null;
+    var attempt = new MfaAttempt(Guid.NewGuid(), kind, ipKey is null ? [accountKey] : [accountKey, ipKey], now);
+    var counts = await _failures.ReserveAsync(attempt, now - Window, ct);
     string partition;
-    if (await _failures.CountSinceAsync(kind, new MfaFailureKey(AccountPartition, account), since, ct) >= limits.Account)
+    if (counts[accountKey] > limits.Account)
       partition = AccountPartition;
-    else if (HasAddress(clientIp) && await _failures.CountSinceAsync(kind, new MfaFailureKey(IpPartition, clientIp), since, ct) >= limits.Ip)
+    else if (ipKey is not null && counts[ipKey] > limits.Ip)
       partition = IpPartition;
     else
-      return false;
+      return attempt;
+    await _failures.ReleaseAsync(attempt, ct);
     _logger.LogWarning("Sign-in {Kind} attempts locked out for the {Partition} partition", kind, partition);
-    return true;
+    return null;
   }
 
-  /// <summary>Counts one failed attempt of this kind against the account and, when known, the IP.</summary>
-  public Task RecordFailureAsync(MfaAttemptKind kind, string account, string clientIp, CancellationToken ct)
-  {
-    var now = _clock.GetUtcNow();
-    List<MfaFailureKey> keys = [new(AccountPartition, account)];
-    if (HasAddress(clientIp))
-      keys.Add(new MfaFailureKey(IpPartition, clientIp));
-    return _failures.AddAsync(kind, keys, now, now - Window, ct);
-  }
+  /// <summary>Takes back a reserved attempt that did not fail, so it counts against no limit.</summary>
+  public Task ReleaseAsync(MfaAttempt attempt, CancellationToken ct) => _failures.ReleaseAsync(attempt, ct);
 
   private static bool HasAddress(string clientIp) => !string.IsNullOrEmpty(clientIp);
 

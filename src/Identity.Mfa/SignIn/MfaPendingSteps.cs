@@ -49,11 +49,11 @@ public sealed class MfaPendingSteps
     return (await _store.FindAsync(step.StepId, ct))?.ProtectedSeed;
   }
 
-  /// <summary>Counts one wrong code against the step.</summary>
-  public Task RecordFailureAsync(MfaPendingStep step, CancellationToken ct)
+  /// <summary>Counts one code attempt on the step before the check; false when unknown or out of attempts.</summary>
+  public async Task<bool> TryReserveAttemptAsync(MfaPendingStep step, CancellationToken ct)
   {
     ArgumentNullException.ThrowIfNull(step);
-    return _store.AddFailureAsync(step.StepId, ct);
+    return await _store.AddFailureAsync(step.StepId, ct) is { } attempts && attempts <= MaxFailures;
   }
 
   /// <summary>Ends the step; it can no longer be used.</summary>

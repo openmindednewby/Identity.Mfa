@@ -16,6 +16,7 @@ public static class MfaServiceCollectionExtensions
     services.TryAddSingleton<ITotpVerifier, TotpVerifier>();
     services.TryAddSingleton<IPasswordHasher<IMfaUser>, PasswordHasher<IMfaUser>>();
     services.AddSingleton<MfaSessionPrincipal>();
+    services.AddSingleton<MfaDummyPassword>();
     services.AddScoped<MfaRequirement>();
     services.AddScoped<MfaPendingSteps>();
     services.AddScoped<MfaAttemptLimiter>();

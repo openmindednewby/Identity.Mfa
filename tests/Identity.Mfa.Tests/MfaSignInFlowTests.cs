@@ -36,6 +36,29 @@ public sealed class MfaSignInFlowTests
   }
 
   [Fact]
+  public async Task PasswordAsync_WithUnknownEmail_VerifiesDummyHash()
+  {
+    using var harness = new MfaHarness();
+
+    var result = await harness.PasswordAsync("nobody@tenant.test");
+
+    Assert.Equal(MfaSignInOutcome.InvalidCredentials, result.Outcome);
+    Assert.Equal(1, harness.Hasher.Verifications);
+  }
+
+  [Fact]
+  public async Task PasswordAsync_WithInactiveUser_VerifiesDummyHash()
+  {
+    using var harness = new MfaHarness();
+    harness.Seed(Analyst, ["analyst"], MfaHarness.TenantOff, active: false);
+
+    var result = await harness.PasswordAsync(Analyst);
+
+    Assert.Equal(MfaSignInOutcome.InvalidCredentials, result.Outcome);
+    Assert.Equal(1, harness.Hasher.Verifications);
+  }
+
+  [Fact]
   public async Task CodeAsync_WithValidCode_IssuesSessionWithOtpAmr()
   {
     using var harness = new MfaHarness();

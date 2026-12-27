@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Claims;
 
 namespace Identity.Mfa;
@@ -14,11 +15,14 @@ public sealed class MfaSignInFlow
   private readonly MfaSessionPrincipal _principal;
   private readonly TimeProvider _clock;
   private readonly ISessionRevoker _sessions;
+  private readonly MfaDummyPassword _dummyPassword;
 
   public MfaSignInFlow(
       IMfaUserDirectory users, IMfaUserStore store, IMfaAudit audit, MfaRequirement requirement, MfaPendingSteps steps,
-      MfaAttemptLimiter limiter, MfaSecrets secrets, MfaSessionPrincipal principal, TimeProvider clock, ISessionRevoker sessions)
+      MfaAttemptLimiter limiter, MfaSecrets secrets, MfaSessionPrincipal principal, TimeProvider clock, ISessionRevoker sessions,
+      MfaDummyPassword dummyPassword)
   {
+    _dummyPassword = dummyPassword;
     _users = users;
     _store = store;
     _audit = audit;
@@ -35,51 +39,23 @@ public sealed class MfaSignInFlow
   {
     ArgumentNullException.ThrowIfNull(attempt);
     var account = NormalizeEmail(attempt.Email);
-    if (_requirement.Enabled && await _limiter.IsLockedAsync(MfaAttemptKind.Password, account, attempt.ClientIp, ct))
+    var password = attempt.Password ?? string.Empty;
+    if (!_requirement.Enabled)
+      return await PasswordCheckedAsync(account, password, ct);
+    var reserved = await _limiter.ReserveAsync(MfaAttemptKind.Password, account, attempt.ClientIp, ct);
+    if (reserved is null)
       return Refused(MfaSignInOutcome.Throttled);
-    var user = await _users.FindByEmailAsync(account, ct);
-    if (user is null || !user.Active || !_users.VerifyPassword(user, attempt.Password ?? string.Empty))
-    {
-      if (_requirement.Enabled)
-        await _limiter.RecordFailureAsync(MfaAttemptKind.Password, account, attempt.ClientIp, ct);
-      return Refused(MfaSignInOutcome.InvalidCredentials);
-    }
-    if (_requirement.Enabled && user.MfaEnrolledAt is not null)
-      return new MfaSignInResult(MfaSignInOutcome.CodeStepRequired, null, await _steps.IssueAsync(user, MfaStepPurpose.Code, ct));
-    if (await _requirement.IsRequiredAsync(user, ct))
-      return new MfaSignInResult(MfaSignInOutcome.SetupRequired, null, await _steps.IssueAsync(user, MfaStepPurpose.Setup, ct));
-    return new MfaSignInResult(MfaSignInOutcome.SessionIssued, Session(user, withOtp: false), null);
+    var result = await PasswordCheckedAsync(account, password, ct);
+    if (result.Outcome != MfaSignInOutcome.InvalidCredentials)
+      await _limiter.ReleaseAsync(reserved, ct);
+    return result;
   }
 
-  public async Task<MfaSignInResult> CodeAsync(MfaPendingStep pending, string code, string clientIp, CancellationToken ct)
-  {
-    var user = await LiveUserAsync(pending, MfaStepPurpose.Code, ct);
-    if (user is null)
-      return Refused(MfaSignInOutcome.PendingStepEnded);
-    if (await _limiter.IsLockedAsync(MfaAttemptKind.Code, user.Email, clientIp, ct))
-      return Refused(MfaSignInOutcome.Throttled);
-    var check = _secrets.CheckCode(user, code, _clock.GetUtcNow());
-    if (!check.Valid)
-      return await FailedAsync(pending, user, clientIp, ct);
-    user.MfaLastUsedStep = check.Step;
-    return await _store.TrySaveAsync(ct) ? await CompletedAsync(pending, user, ct) : await FailedAsync(pending, user, clientIp, ct);
-  }
+  public Task<MfaSignInResult> CodeAsync(MfaPendingStep pending, string code, string clientIp, CancellationToken ct) =>
+      WithCodeAttemptAsync(pending, clientIp, user => CodeCheckedAsync(pending, user, code, ct), ct);
 
-  public async Task<MfaSignInResult> RecoveryAsync(MfaPendingStep pending, string recoveryCode, string clientIp, CancellationToken ct)
-  {
-    var user = await LiveUserAsync(pending, MfaStepPurpose.Code, ct);
-    if (user is null)
-      return Refused(MfaSignInOutcome.PendingStepEnded);
-    if (await _limiter.IsLockedAsync(MfaAttemptKind.Code, user.Email, clientIp, ct))
-      return Refused(MfaSignInOutcome.Throttled);
-    var codes = await _store.RecoveryCodesAsync(user.Id, ct);
-    var match = _secrets.MatchRecoveryCode(user, codes.Where(c => c.UsedAt is null), recoveryCode);
-    if (match is null)
-      return await FailedAsync(pending, user, clientIp, ct);
-    match.UsedAt = _clock.GetUtcNow();
-    _audit.Add(SelfAudit(MfaAuditActions.RecoveryUsed, user));
-    return await _store.TrySaveAsync(ct) ? await CompletedAsync(pending, user, ct) : await FailedAsync(pending, user, clientIp, ct);
-  }
+  public Task<MfaSignInResult> RecoveryAsync(MfaPendingStep pending, string recoveryCode, string clientIp, CancellationToken ct) =>
+      WithCodeAttemptAsync(pending, clientIp, user => RecoveryCheckedAsync(pending, user, recoveryCode, ct), ct);
 
   public async Task<MfaSetupStart> BeginSetupAsync(MfaPendingStep pending, CancellationToken ct)
   {
@@ -94,14 +70,11 @@ public sealed class MfaSignInFlow
   {
     var user = await LiveUserAsync(pending, MfaStepPurpose.Setup, ct);
     var seed = await _steps.BoundSeedAsync(pending, ct);
-    if (user is null || user.MfaEnrolledAt is not null || seed is null)
+    if (user is null || user.MfaEnrolledAt is not null || seed is null || !await _steps.TryReserveAttemptAsync(pending, ct))
       return new MfaEnrolment(Refused(MfaSignInOutcome.PendingStepEnded), []);
     var check = _secrets.CheckSetupCode(seed, firstCode, _clock.GetUtcNow());
     if (!check.Valid)
-    {
-      await _steps.RecordFailureAsync(pending, ct);
       return new MfaEnrolment(Refused(MfaSignInOutcome.InvalidCode), []);
-    }
     user.MfaSeedProtected = seed;
     user.SecurityStamp = Guid.NewGuid().ToString("N");
     user.MfaEnrolledAt = _clock.GetUtcNow();
@@ -123,14 +96,13 @@ public sealed class MfaSignInFlow
     var user = await _store.FindUserAsync(userId, ct);
     if (user is not { Active: true, MfaEnrolledAt: not null })
       return MfaRecoveryCodesResult.Refused;
-    if (await _limiter.IsLockedAsync(MfaAttemptKind.Code, user.Email, clientIp, ct))
+    var reserved = await _limiter.ReserveAsync(MfaAttemptKind.Code, user.Email, clientIp, ct);
+    if (reserved is null)
       return MfaRecoveryCodesResult.Locked;
     var check = _secrets.CheckCode(user, currentCode, _clock.GetUtcNow());
     if (!check.Valid)
-    {
-      await _limiter.RecordFailureAsync(MfaAttemptKind.Code, user.Email, clientIp, ct);
       return MfaRecoveryCodesResult.Refused;
-    }
+    await _limiter.ReleaseAsync(reserved, ct);
     user.MfaLastUsedStep = check.Step;
     var recovery = await ReplaceRecoveryCodesAsync(user, ct);
     _audit.Add(SelfAudit(MfaAuditActions.RecoveryRegenerated, user));
@@ -159,11 +131,64 @@ public sealed class MfaSignInFlow
     return recovery;
   }
 
-  private async Task<MfaSignInResult> FailedAsync(MfaPendingStep pending, IMfaUser user, string clientIp, CancellationToken ct)
+  private async Task<MfaSignInResult> PasswordCheckedAsync(string account, string password, CancellationToken ct)
   {
-    await _limiter.RecordFailureAsync(MfaAttemptKind.Code, user.Email, clientIp, ct);
-    await _steps.RecordFailureAsync(pending, ct);
-    return Refused(MfaSignInOutcome.InvalidCode);
+    var user = await _users.FindByEmailAsync(account, ct);
+    if (!PasswordMatches(user, password))
+      return Refused(MfaSignInOutcome.InvalidCredentials);
+    if (_requirement.Enabled && user.MfaEnrolledAt is not null)
+      return new MfaSignInResult(MfaSignInOutcome.CodeStepRequired, null, await _steps.IssueAsync(user, MfaStepPurpose.Code, ct));
+    if (await _requirement.IsRequiredAsync(user, ct))
+      return new MfaSignInResult(MfaSignInOutcome.SetupRequired, null, await _steps.IssueAsync(user, MfaStepPurpose.Setup, ct));
+    return new MfaSignInResult(MfaSignInOutcome.SessionIssued, Session(user, withOtp: false), null);
+  }
+
+  private bool PasswordMatches([NotNullWhen(true)] IMfaUser? user, string password)
+  {
+    if (user is { Active: true })
+      return _users.VerifyPassword(user, password);
+    _dummyPassword.Verify(password);
+    return false;
+  }
+
+  private async Task<MfaSignInResult> WithCodeAttemptAsync(
+      MfaPendingStep pending, string clientIp, Func<IMfaUser, Task<MfaSignInResult>> check, CancellationToken ct)
+  {
+    var user = await LiveUserAsync(pending, MfaStepPurpose.Code, ct);
+    if (user is null)
+      return Refused(MfaSignInOutcome.PendingStepEnded);
+    var reserved = await _limiter.ReserveAsync(MfaAttemptKind.Code, user.Email, clientIp, ct);
+    if (reserved is null)
+      return Refused(MfaSignInOutcome.Throttled);
+    if (!await _steps.TryReserveAttemptAsync(pending, ct))
+    {
+      await _limiter.ReleaseAsync(reserved, ct);
+      return Refused(MfaSignInOutcome.PendingStepEnded);
+    }
+    var result = await check(user);
+    if (result.Outcome == MfaSignInOutcome.SessionIssued)
+      await _limiter.ReleaseAsync(reserved, ct);
+    return result;
+  }
+
+  private async Task<MfaSignInResult> CodeCheckedAsync(MfaPendingStep pending, IMfaUser user, string code, CancellationToken ct)
+  {
+    var check = _secrets.CheckCode(user, code, _clock.GetUtcNow());
+    if (!check.Valid)
+      return Refused(MfaSignInOutcome.InvalidCode);
+    user.MfaLastUsedStep = check.Step;
+    return await _store.TrySaveAsync(ct) ? await CompletedAsync(pending, user, ct) : Refused(MfaSignInOutcome.InvalidCode);
+  }
+
+  private async Task<MfaSignInResult> RecoveryCheckedAsync(MfaPendingStep pending, IMfaUser user, string recoveryCode, CancellationToken ct)
+  {
+    var codes = await _store.RecoveryCodesAsync(user.Id, ct);
+    var match = _secrets.MatchRecoveryCode(user, codes.Where(c => c.UsedAt is null), recoveryCode);
+    if (match is null)
+      return Refused(MfaSignInOutcome.InvalidCode);
+    match.UsedAt = _clock.GetUtcNow();
+    _audit.Add(SelfAudit(MfaAuditActions.RecoveryUsed, user));
+    return await _store.TrySaveAsync(ct) ? await CompletedAsync(pending, user, ct) : Refused(MfaSignInOutcome.InvalidCode);
   }
 
   private async Task<MfaSignInResult> CompletedAsync(MfaPendingStep pending, IMfaUser user, CancellationToken ct)

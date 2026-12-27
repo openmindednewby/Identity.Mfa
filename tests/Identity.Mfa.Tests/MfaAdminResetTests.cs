@@ -51,6 +51,51 @@ public sealed class MfaAdminResetTests
   }
 
   [Fact]
+  public async Task ResetAsync_WithSessionPrincipalOfSelf_ReturnsForbidden()
+  {
+    using var harness = new MfaHarness();
+    var admin = await harness.SeedEnrolledAsync("admin@tenant.test", [TestRolePolicy.AdminRole], MfaHarness.TenantOn);
+    var caller = WithTenant(harness.Session(admin.User, withOtp: true), MfaHarness.TenantOn);
+
+    var outcome = await harness.ResetAsync(caller, admin.User.Id, Reason);
+
+    Assert.Equal(MfaResetOutcome.Forbidden, outcome);
+    Assert.NotNull(harness.Reload(admin.User.Id).MfaSeedProtected);
+  }
+
+  [Fact]
+  public async Task ResetAsync_WithSessionPrincipalOfAdmin_ResetsOtherUser()
+  {
+    using var harness = new MfaHarness();
+    var admin = harness.Seed("admin@tenant.test", [TestRolePolicy.AdminRole], MfaHarness.TenantOn);
+    var target = await harness.SeedEnrolledAsync("analyst@tenant.test", ["analyst"], MfaHarness.TenantOn);
+    var caller = WithTenant(harness.Session(admin, withOtp: true), MfaHarness.TenantOn);
+
+    var outcome = await harness.ResetAsync(caller, target.User.Id, Reason);
+
+    Assert.Equal(MfaResetOutcome.Reset, outcome);
+    Assert.Null(harness.Reload(target.User.Id).MfaSeedProtected);
+  }
+
+  [Theory]
+  [InlineData(null)]
+  [InlineData("not-a-guid")]
+  public async Task ResetAsync_WithoutGuidCallerId_ReturnsForbidden(string? subject)
+  {
+    using var harness = new MfaHarness();
+    var target = await harness.SeedEnrolledAsync("analyst@tenant.test", ["analyst"], MfaHarness.TenantOn);
+    List<Claim> claims = [new(ClaimTypes.Role, TestRolePolicy.AdminRole), new(TestRolePolicy.TenantClaim, MfaHarness.TenantOn.ToString("D"))];
+    if (subject is not null)
+      claims.Add(new Claim("sub", subject));
+    var caller = new ClaimsPrincipal(new ClaimsIdentity(claims, "TestAuth"));
+
+    var outcome = await harness.ResetAsync(caller, target.User.Id, Reason);
+
+    Assert.Equal(MfaResetOutcome.Forbidden, outcome);
+    Assert.NotNull(harness.Reload(target.User.Id).MfaSeedProtected);
+  }
+
+  [Fact]
   public async Task ResetAsync_WithoutReason_ReturnsReasonRequired()
   {
     using var harness = new MfaHarness();
@@ -88,5 +133,11 @@ public sealed class MfaAdminResetTests
 
     Assert.NotEmpty(harness.Log.Warnings);
     Assert.DoesNotContain(harness.Log.Warnings, fields => fields.Values.Any(value => Reason.Equals(value as string, StringComparison.Ordinal)));
+  }
+
+  private static ClaimsPrincipal WithTenant(ClaimsPrincipal session, Guid tenantId)
+  {
+    session.AddIdentity(new ClaimsIdentity([new Claim(TestRolePolicy.TenantClaim, tenantId.ToString("D"))]));
+    return session;
   }
 }

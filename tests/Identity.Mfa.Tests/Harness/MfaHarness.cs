@@ -42,6 +42,8 @@ internal sealed class MfaHarness : IDisposable
     services.Configure<PasswordHasherOptions>(options => options.IterationCount = 1);
     services.AddSingleton<TimeProvider>(shared.Clock);
     services.AddSingleton(shared.Protection);
+    services.AddSingleton<RecordingHasher>();
+    services.AddSingleton<IPasswordHasher<IMfaUser>>(provider => provider.GetRequiredService<RecordingHasher>());
     services.AddIdentityMfa(configuration);
     services.AddSingleton(shared.Database);
     services.AddSingleton<IMfaPendingStepStore>(shared.Database.Steps);
@@ -61,6 +63,8 @@ internal sealed class MfaHarness : IDisposable
 
   public RecordingLog Log { get; } = new();
 
+  public RecordingHasher Hasher => Services.GetRequiredService<RecordingHasher>();
+
   public RecordingRevoker Revoker { get; } = new();
 
   public ServiceProvider Services { get; }
@@ -72,9 +76,9 @@ internal sealed class MfaHarness : IDisposable
 
   public MfaHarness Replica() => new(_shared, _mfaEnabled);
 
-  public TestUser Seed(string email, string[] roles, Guid? tenantId)
+  public TestUser Seed(string email, string[] roles, Guid? tenantId, bool active = true)
   {
-    var user = new TestUser { Email = email, DisplayName = "User " + email, Roles = roles, TenantId = tenantId };
+    var user = new TestUser { Email = email, DisplayName = "User " + email, Roles = roles, TenantId = tenantId, Active = active };
     Database.Add(user, Services.GetRequiredService<IPasswordHasher<IMfaUser>>().HashPassword(user, Original));
     return user.Copy();
   }
@@ -114,7 +118,10 @@ internal sealed class MfaHarness : IDisposable
   }
 
   public Task<MfaResetOutcome> ResetAsync(TestUser actor, Guid targetUserId, string reason) =>
-      WithAsync<MfaAdminReset, MfaResetOutcome>(reset => reset.ResetAsync(CallerOf(actor), targetUserId, reason, CancellationToken.None));
+      ResetAsync(CallerOf(actor), targetUserId, reason);
+
+  public Task<MfaResetOutcome> ResetAsync(ClaimsPrincipal caller, Guid targetUserId, string reason) =>
+      WithAsync<MfaAdminReset, MfaResetOutcome>(reset => reset.ResetAsync(caller, targetUserId, reason, CancellationToken.None));
 
   public Task<bool> GateAsync(ClaimsPrincipal session, IMfaUser user) =>
       WithAsync<MfaSessionGate, bool>(gate => gate.RequiresFreshSignInAsync(session, user, CancellationToken.None));
